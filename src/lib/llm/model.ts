@@ -1,73 +1,99 @@
 import { ChatOpenAI } from "@langchain/openai";
-import { TripPlanResponseSchema } from "../schemas/trip";
+import type { z } from "zod";
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
-export async function generateItinerary(
-  prompt: string,
-  apiKey: string
-): Promise<{ markdown: string; data: any }> {
-  try {
-    // Initialize the LLM
-    const model = new ChatOpenAI({
-      modelName: "gpt-3.5-turbo",
-      temperature: 0.7,
-      openAIApiKey: apiKey,
-    });
+/**
+ * Creates a ChatOpenAI model configured for OpenRouter.
+ * Shared by all agents.
+ */
+export function createModel() {
+  const apiKey = process.env.OPENROUTER_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      "OPENROUTER_API_KEY is not configured. Set it in .env.local (get one at https://openrouter.ai/keys)."
+    );
+  }
 
-    // First, get the full response
-    const response = await model.invoke([["human", prompt]]);
+  return new ChatOpenAI({
+    model: process.env.LLM_MODEL ?? "openai/gpt-4o-mini",
+    temperature: 0.7,
+    apiKey,
+    configuration: {
+      baseURL: process.env.OPENROUTER_BASE_URL ?? "https://openrouter.ai/api/v1",
+      defaultHeaders: {
+        "HTTP-Referer": process.env.APP_URL ?? "http://localhost:3000",
+        "X-Title": "AI Trip Planner",
+      },
+    },
+  });
+}
 
-    // Extract the content
-    const responseContent = response.content as string;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type AnyZodSchema = z.ZodType<any, any, any>;
 
-    // Split the response into markdown and JSON parts
-    const parts = responseContent.split('### Structured JSON');
-    const markdown = parts[0].trim();
+/**
+ * Streams a structured output response from the LLM.
+ * Yields cumulative partial objects as the model generates them.
+ * Includes retry with exponential backoff on 429 rate-limit errors.
+ */
+export async function* streamStructured<T>(
+  schema: AnyZodSchema,
+  messages: [string, string][]
+): AsyncGenerator<T> {
+  const model = createModel();
 
-    // Extract JSON part
-    let jsonPart = parts[1] || '';
-    jsonPart = jsonPart.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim();
+  const structuredModel = model.withStructuredOutput(schema, {
+    name: "output",
+  });
 
-    // Parse and validate the JSON
+  const maxRetries = 4;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
-      const parsedData = JSON.parse(jsonPart);
-      const validatedData = TripPlanResponseSchema.parse(parsedData);
+      const stream = await structuredModel.stream(messages);
+      for await (const chunk of stream) {
+        yield chunk as T;
+      }
+      return;
+    } catch (error) {
+      lastError = error;
+      const status = (error as { code?: number }).code;
+      const isRateLimit = status === 429;
 
-      return {
-        markdown,
-        data: validatedData,
-      };
-    } catch (validationError) {
-      console.warn('JSON validation failed, attempting to fix:', validationError);
+      if (!isRateLimit || attempt === maxRetries - 1) break;
 
-      // If validation fails, try to fix it with a retry
-      const fixPrompt = `Fix the following JSON to match this schema:
-      ${JSON.stringify(TripPlanResponseSchema.describe(), null, 2)}
-
-      Current invalid JSON:
-      ${jsonPart}
-
-      Return only the corrected JSON:`;
-
-      const fixResponse = await model.invoke([["human", fixPrompt]]);
-      const fixedJson = (fixResponse.content as string)
-        .replace(/```json\n?/g, '')
-        .replace(/```\n?/g, '')
-        .trim();
-
-      const fixedData = JSON.parse(fixedJson);
-      const validatedFixedData = TripPlanResponseSchema.parse(fixedData);
-
-      return {
-        markdown,
-        data: validatedFixedData,
-      };
-    }
-  } catch (error) {
-    console.error('Error generating itinerary:', error);
-    if (error instanceof Error) {
-      throw new Error('Failed to generate itinerary: ' + error.message);
-    } else {
-      throw new Error('Failed to generate itinerary: Unknown error');
+      const delay = 2000 * Math.pow(2, attempt);
+      console.warn(`LLM rate-limited (429), retrying in ${delay}ms (attempt ${attempt + 1}/${maxRetries})`);
+      await sleep(delay);
     }
   }
+
+  const message = (lastError as Error)?.message ?? "Unknown error";
+  throw new Error(
+    `Failed after ${maxRetries} attempts. The model provider may be rate-limiting you — try again later or switch LLM_MODEL in .env.local. Last error: ${message}`
+  );
+}
+
+/**
+ * Non-streaming structured output call with retry.
+ * Returns the full result at once.
+ */
+export async function invokeStructured<T>(
+  schema: AnyZodSchema,
+  messages: [string, string][]
+): Promise<T> {
+  let finalData: T | null = null;
+
+  for await (const partial of streamStructured<T>(schema, messages)) {
+    finalData = partial;
+  }
+
+  if (!finalData) {
+    throw new Error("No data returned from model.");
+  }
+
+  return finalData;
 }

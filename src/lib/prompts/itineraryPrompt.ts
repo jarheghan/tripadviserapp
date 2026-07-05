@@ -1,4 +1,4 @@
-import { SearchContext } from "../schemas/trip";
+import type { SearchContext } from "../schemas/trip";
 
 export function createItineraryPrompt(
   tripInput: {
@@ -12,81 +12,37 @@ export function createItineraryPrompt(
   },
   searchContext: SearchContext[]
 ): string {
-  // Format the search context for the prompt
   const destinationResearch = searchContext
-    .map((result, index) => `- [${result.title}]: ${result.snippet}`)
-    .join('\n');
+    .map((result) => `- [${result.title}]: ${result.snippet} (${result.url})`)
+    .join("\n");
 
-  // Calculate trip duration
   const start = new Date(tripInput.startDate);
   const end = new Date(tripInput.endDate);
-  const durationDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24));
+  const durationDays = Math.max(
+    1,
+    Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1
+  );
 
-  return `You are a professional travel planner. Create a detailed trip itinerary based on the following information:
+  return `Create a detailed trip itinerary for the following trip:
 
 ### Trip Details
 - Destination: ${tripInput.destination}
-- Travel Dates: ${tripInput.startDate} to ${tripInput.endDate} (${durationDays} days)
+- Travel Dates: ${tripInput.startDate} to ${tripInput.endDate} (${durationDays} day(s))
 - Travelers: ${tripInput.travelers}
 - Budget Level: ${tripInput.budgetLevel}
 - Interests: ${tripInput.interests}
 - Pace: ${tripInput.pace}
 
 ### Destination Research
-Use the following real-world travel information when generating the itinerary:
+Use this real-world travel information to ground the itinerary in accurate, current details:
 ${destinationResearch}
 
-### Instructions
-1. Create a trip summary (2-3 sentences)
-2. Generate a day-by-day itinerary with morning, afternoon, and evening activities
-3. Include practical tips specific to this destination
-4. Provide a packing list tailored to the destination and activities
-5. Reference the sources used for research
-
-### Output Format
-Return BOTH:
-1. A human-readable markdown itinerary
-2. A structured JSON object that matches the TripPlanResponse schema
-
-### Markdown Itinerary
-# Trip to ${tripInput.destination}
-
-## Trip Summary
-[2-3 sentence summary of the trip]
-
-## Day-by-Day Itinerary
-
-[For each day, include morning, afternoon, and evening activities]
-
-## Travel Tips
-- [Tip 1]
-- [Tip 2]
-- [Tip 3]
-
-## Packing List
-- [Item 1]
-- [Item 2]
-- [Item 3]
-
-### Structured JSON
-{
-  "destination": "${tripInput.destination}",
-  "dateRange": {
-    "startDate": "${tripInput.startDate}",
-    "endDate": "${tripInput.endDate}"
-  },
-  "summary": "[2-3 sentence summary]",
-  "dailyItinerary": [
-    {
-      "day": 1,
-      "date": "${tripInput.startDate}",
-      "morning": ["[Activity 1]", "[Activity 2]"],
-      "afternoon": ["[Activity 1]", "[Activity 2]"],
-      "evening": ["[Activity 1]", "[Activity 2]"]
-    }
-  ],
-  "tips": ["[Tip 1]", "[Tip 2]", "[Tip 3]"],
-  "packingList": ["[Item 1]", "[Item 2]", "[Item 3]"],
-  "sources": [${searchContext.map(result => `"${result.url}"`).join(', ')}]
-}`;
+### Requirements
+1. Write a concise 2-3 sentence trip summary.
+2. Produce one itinerary entry per day (${durationDays} day(s) total). Each day must include morning, afternoon, and evening activity lists.
+3. Activities should reflect the traveler's interests, budget level, and preferred pace.
+4. Use the actual dates provided for each day.
+5. Provide 4-8 practical travel tips specific to this destination (safety, transport, customs, weather).
+6. Provide a tailored packing list (5-10 items).
+7. Include the source URLs from the research above in the sources field.`;
 }
